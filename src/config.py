@@ -25,6 +25,22 @@ class Config:
     EMAIL_SMTP_SERVER: str = os.getenv("EMAIL_SMTP_SERVER", "smtp.qq.com")
     EMAIL_SMTP_PORT: int = int(os.getenv("EMAIL_SMTP_PORT", "465"))
 
+    # ========== MCP 协议配置 ==========
+    # MCP_SERVERS 从环境变量加载 JSON 格式的服务器列表
+    # 示例（在 .env 中）:
+    #   MCP_SERVERS=[{"name":"office","transport":"stdio","command":"python","args":["run_mcp_server.py"]}]
+    @classmethod
+    def get_mcp_servers(cls) -> list:
+        """从环境变量加载 MCP Server 配置"""
+        import json as _json
+        raw = os.getenv("MCP_SERVERS", "")
+        if raw:
+            try:
+                return _json.loads(raw)
+            except _json.JSONDecodeError:
+                return []
+        return []
+
     # ========== 日志配置 ==========
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
 

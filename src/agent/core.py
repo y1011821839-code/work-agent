@@ -1,8 +1,8 @@
 """
 Agent 核心模块
-基于 LangChain ReAct 架构实现智能调度
+基于 LangChain ReAct 架构实现智能调度，支持 MCP 协议工具扩展
 """
-from typing import Optional, AsyncIterator, Dict, Any
+from typing import Optional, AsyncIterator, Dict, Any, List
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
 from langgraph.prebuilt import create_react_agent
@@ -23,6 +23,7 @@ SYSTEM_PROMPT = """你是一个智能办公助手 Agent，名字叫"小智"。�
 - 📊 数据分析：简单计算、文本分析、关键词提取
 - 📝 文件操作：读取和保存文件
 - ⏰ 时间管理：获取当前时间
+- 🔌 MCP 协议工具：支持通过 MCP 协议加载的外部工具（带 mcp_ 前缀）
 
 ## 工作原则
 1. **理解用户意图**：仔细分析用户的需求，如有不明确的地方请主动询问
@@ -40,15 +41,23 @@ SYSTEM_PROMPT = """你是一个智能办公助手 Agent，名字叫"小智"。�
 
 
 class OfficeAgent:
-    """智能办公助手 Agent"""
+    """智能办公助手 Agent，支持 MCP 协议工具扩展"""
 
-    def __init__(self, model_name: Optional[str] = None, temperature: float = 0.3):
+    def __init__(
+        self,
+        model_name: Optional[str] = None,
+        temperature: float = 0.3,
+        extra_tools: Optional[List] = None,
+        enable_mcp: bool = False,
+    ):
         """
         初始化 Agent
 
         Args:
             model_name: LLM 模型名称，默认使用配置中的模型
             temperature: 模型温度参数，0-1，越低越确定
+            extra_tools: 额外的 LangChain 工具列表（如从 MCP 加载的工具）
+            enable_mcp: 是否启用 MCP 工具加载（从 Config.MCP_SERVERS 配置加载）
         """
         self.model_name = model_name or Config.LLM_MODEL
         self.temperature = temperature
@@ -69,6 +78,15 @@ class OfficeAgent:
         email_configured = Config.is_email_configured()
         self.tools = get_all_tools(email_configured=email_configured)
 
+        # 加载 MCP 工具（从配置文件的 MCP_SERVERS）
+        if enable_mcp:
+            self._load_mcp_tools_from_config()
+
+        # 合并额外工具（如外部传入的 MCP 工具）
+        if extra_tools:
+            self.tools.extend(extra_tools)
+            logger.info(f"已合并 {len(extra_tools)} 个外部工具")
+
         # 构建 Agent（使用 LangGraph ReAct）
         self.agent_executor = create_react_agent(
             model=self.llm,
@@ -84,6 +102,35 @@ class OfficeAgent:
             logger.info("邮件功能已启用")
         else:
             logger.info("邮件功能未配置（请设置 EMAIL_ADDRESS 和 EMAIL_PASSWORD 环境变量）")
+
+    def _load_mcp_tools_from_config(self):
+        """从配置加载 MCP 工具"""
+        try:
+            from src.mcp.client import MCPToolConfig, load_mcp_tools_sync
+
+            if not Config.get_mcp_servers():
+                logger.info("未配置 MCP Server，跳过 MCP 工具加载")
+                return
+
+            server_configs = []
+            for server_cfg in Config.get_mcp_servers():
+                cfg = MCPToolConfig(
+                    name=server_cfg.get("name", "unknown"),
+                    transport=server_cfg.get("transport", "stdio"),
+                    command=server_cfg.get("command"),
+                    args=server_cfg.get("args"),
+                    url=server_cfg.get("url"),
+                    env=server_cfg.get("env"),
+                )
+                server_configs.append(cfg)
+
+            mcp_tools = load_mcp_tools_sync(server_configs)
+            self.tools.extend(mcp_tools)
+            logger.info(f"从 MCP 加载了 {len(mcp_tools)} 个工具")
+        except ImportError as e:
+            logger.warning(f"MCP 包未安装，跳过 MCP 工具加载: {e}")
+        except Exception as e:
+            logger.warning(f"MCP 工具加载失败: {e}")
 
     def _build_messages(self, user_input: str) -> list:
         """构建消息列表"""
